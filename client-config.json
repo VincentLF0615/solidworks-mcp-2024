@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "solidworks": {
+      "command": "uvx",
+      "args": [
+        "--from",
+        "git+https://github.com/VincentLF0615/solidworks-mcp-2024",
+        "solidworks-mcp"
+      ],
+      "env": {
+        "PYTHONUNBUFFERED": "1"
+      }
+    }
+  }
+}

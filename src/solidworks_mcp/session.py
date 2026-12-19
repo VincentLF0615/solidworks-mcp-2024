@@ -22,6 +22,7 @@ import shutil
 import tempfile
 import time
 import uuid
+from fractions import Fraction
 from importlib import resources
 from xml.sax.saxutils import quoteattr
 
@@ -29,10 +30,11 @@ import pythoncom
 import win32com.client
 import win32gui
 
-from . import __version__, binding, free_sketch
+from . import __version__, backups, binding, free_sketch
 from .constants import (
     FEATURE_ERRORS,
     DRAWING_FORMATS,
+    DWG_PAPER_SIZES,
     EXPORT_FORMATS,
     IMPORT_FORMATS,
     LENGTH_UNITS,
@@ -147,6 +149,7 @@ from .constants import (
 )
 from .errors import SolidWorksError
 from .mesh_tools import area, compare_sections, extents, load_mesh, section, simplify
+from .memory import MemoryGuard
 from .region_tools import swept_outline
 from .sketch_constraints import MAX_DIMENSIONED_VERTICES, SketchDefiner
 from .units import deg_to_rad, m_to_mm, mm_to_m
@@ -165,6 +168,7 @@ def _reads_only(method):
             return method(self, *args, **kwargs)
         finally:
             self._reading -= 1
+    tool._reads_only = True
     return tool
 
 
@@ -182,6 +186,8 @@ class SolidWorksSession:
         self._previous_active = None  # title of the document a call took the front from
         self._dimension_input_held = None  # this call switched "input dimension value" off
         self._keep_dimension_input_off = False  # SOLIDWORKS_MCP_KEEP_DIM_INPUT_OFF=1, read in connect()
+        self._memory = MemoryGuard()
+        self._backups = {}  # source path -> backup metadata, made before this session edits it
 
     # --- connection -----------------------------------------------------------
 
@@ -525,22 +531,99 @@ class SolidWorksSession:
                 "allow_large=True to try anyway.")
         return abs_path, extension != native
 
+    def _template_roots(self) -> list[str]:
+        """Directories that can contain this SolidWorks installation's templates."""
+        roots = []
+        try:
+            executable = self._ensure().GetExecutablePath()
+            if executable:
+                roots.append(os.path.dirname(executable))
+        except (pythoncom.com_error, AttributeError):
+            pass
+        year = 1992 + int(str(self._revision()).split(".")[0])
+        program_data = os.environ.get("ProgramData", r"C:\ProgramData")
+        roots.append(os.path.join(program_data, "SolidWorks", f"SOLIDWORKS {year}", "templates"))
+        roots.append(os.path.join(program_data, "SolidWorks", f"SOLIDWORKS {year}", "templates", "gb"))
+        out = []
+        for root in roots:
+            if root and os.path.isdir(root) and root not in out:
+                out.append(root)
+        return out
+
+    def _find_template(self, kind: str, paper_size: str | None = None) -> str | None:
+        """Find a real template on disk, preferring the user's GB set."""
+        extension = {"part": ".prtdot", "assembly": ".asmdot", "drawing": ".drwdot"}[kind]
+        if kind == "drawing" and paper_size:
+            size = paper_size.upper()
+            preferred = [f"gb_{size.lower()}.drwdot", f"gb_{size.lower()}p.drwdot", f"gb_{size.lower()}_vertical.drwdot"]
+        elif kind == "part":
+            preferred = ["gb_part.prtdot", "Part.prtdot", "零件.prtdot"]
+        elif kind == "assembly":
+            preferred = ["gb_assembly.asmdot", "Assembly.asmdot", "装配体.asmdot"]
+        else:
+            preferred = []
+        for root in self._template_roots():
+            for name in preferred:
+                path = os.path.join(root, name)
+                if os.path.isfile(path):
+                    return path
+            try:
+                candidates = sorted(
+                    os.path.join(root, name) for name in os.listdir(root)
+                    if name.lower().endswith(extension) and os.path.isfile(os.path.join(root, name))
+                )
+            except OSError:
+                continue
+            if candidates:
+                return candidates[0]
+        return None
+
+    @contextlib.contextmanager
+    def _valid_default_templates(self, *kinds: str):
+        """Temporarily replace invalid default-template paths with real files.
+
+        SOLIDWORKS 2024's LoadFile4 returns generic error 1 when the configured
+        default part template does not exist, even though NewPart() falls back
+        silently. The user's setting is restored even when the import fails.
+        """
+        sw = self._ensure()
+        originals = {}
+        try:
+            for kind in kinds:
+                preference = {"part": SW_PREF_DEFAULT_TEMPLATE_PART,
+                              "assembly": SW_PREF_DEFAULT_TEMPLATE_ASSEMBLY,
+                              "drawing": SW_PREF_DEFAULT_TEMPLATE_DRAWING}[kind]
+                current = sw.GetUserPreferenceStringValue(preference)
+                if current and os.path.isfile(current):
+                    continue
+                found = self._find_template(kind)
+                if found:
+                    originals[preference] = current
+                    sw.SetUserPreferenceStringValue(preference, found)
+            yield
+        finally:
+            for preference, value in originals.items():
+                sw.SetUserPreferenceStringValue(preference, value)
+
     def _import_document(self, sw, abs_path: str, doc_type: int):
         """Import a STEP/IGES/Parasolid file; a document of the other type is
         closed again (components and all) with the tool that does take it.
 
         An assembly is imported with 3D Interconnect switched off for the call:
         with it on, the parts arrive wrapped in one sub-assembly, out of reach
-        of list_components and add_mate. The user's setting is restored after.
+        of list_components and add_mate. Invalid default-template paths are
+        temporarily replaced with real templates because LoadFile4 otherwise
+        fails with generic error 1 on SOLIDWORKS 2024.
         """
-        interconnect = sw.GetUserPreferenceToggle(SW_TOGGLE_3D_INTERCONNECT)
-        if doc_type == SW_DOC_ASSEMBLY:
-            sw.SetUserPreferenceToggle(SW_TOGGLE_3D_INTERCONNECT, False)
-        before = {d.GetTitle() for d in self._open_documents()}
-        try:
-            doc, errors = self._load_file(sw, abs_path)
-        finally:
-            sw.SetUserPreferenceToggle(SW_TOGGLE_3D_INTERCONNECT, interconnect)
+        with self._valid_default_templates("part", "assembly"):
+            interconnect = sw.GetUserPreferenceToggle(SW_TOGGLE_3D_INTERCONNECT)
+            if doc_type == SW_DOC_ASSEMBLY:
+                sw.SetUserPreferenceToggle(SW_TOGGLE_3D_INTERCONNECT, False)
+            before = {d.GetTitle() for d in self._open_documents()}
+            try:
+                doc, errors = self._load_file(sw, abs_path)
+            finally:
+                sw.SetUserPreferenceToggle(SW_TOGGLE_3D_INTERCONNECT, interconnect)
         model = binding.wrap(doc, self._mod.IModelDoc2)
         name = os.path.basename(abs_path)
         if model is None:
@@ -4150,7 +4233,10 @@ class SolidWorksSession:
         self._guard_depth += 1
         try:
             self._reattach_if_gone()
+            self._memory.check(getattr(fn, "__name__", ""))
             self._hold_dimension_input()
+            if not getattr(fn, "_reads_only", False):
+                self._backup_before_edit(getattr(fn, "__name__", ""))
             snapshot = self._history_snapshot()
             busy = self._command_in_progress(True)
             try:
@@ -4171,6 +4257,92 @@ class SolidWorksSession:
             if not self._guard_depth:
                 self._bring_back_previous_active()
                 self._release_dimension_input()
+
+    _EDIT_OPERATION_PREFIXES = ("add_", "cut_", "set_", "delete_", "suppress_", "reorder_", "combine_", "split_", "replace_")
+    _EDIT_OPERATIONS = {"insert_component", "rebuild", "save_part", "save_assembly", "extrude_sketch", "loft_sketches"}
+
+    def _backup_before_edit(self, operation: str) -> None:
+        """Make one timestamped backup per saved document before this session edits it."""
+        if operation not in self._EDIT_OPERATIONS and not operation.startswith(self._EDIT_OPERATION_PREFIXES):
+            return
+        if self._model is None:
+            return
+        try:
+            path = self._model.GetPathName()
+        except pythoncom.com_error:
+            return
+        if not path or not os.path.isfile(path) or path in self._backups:
+            return
+        try:
+            self._backups[path] = backups.create_backup(path, label="before-mcp-edit")
+        except (OSError, SolidWorksError):
+            # A read-only folder must not make every modelling call fail; the
+            # explicit backup_current_document tool still reports the problem.
+            pass
+
+    def memory_status(self) -> dict:
+        return self._memory.status()
+
+    def close_idle_documents(self, confirm: bool = False) -> dict:
+        """Close saved documents other than the active/current one; never close dirty files."""
+        if not confirm:
+            raise SolidWorksError("Closing documents is destructive if they have unsaved changes. Call with confirm=true.")
+        active = binding.wrap(self._ensure().ActiveDoc, self._mod.IModelDoc2)
+        active_title = active.GetTitle() if active is not None else None
+        current_title = self._model.GetTitle() if self._model is not None else None
+        closed, kept = [], []
+        for document in self._open_documents():
+            title = document.GetTitle()
+            if title in (active_title, current_title):
+                kept.append({"title": title, "kept": "active or current"})
+                continue
+            if document.GetSaveFlag():
+                kept.append({"title": title, "kept": "unsaved changes"})
+                continue
+            if not document.Visible:
+                kept.append({"title": title, "kept": "hidden or referenced component"})
+                continue
+            try:
+                self._sw.CloseDoc(title)
+                closed.append(title)
+            except pythoncom.com_error as exc:
+                kept.append({"title": title, "kept": f"close failed: {exc}"})
+        return {"ok": True, "closed": closed, "kept": kept, "memory": self._memory.status()["memory"]}
+
+    def backup_current_document(self, label: str | None = None) -> dict:
+        if self._model is None:
+            raise SolidWorksError("No current document to back up.")
+        path = self._model.GetPathName()
+        if not path:
+            raise SolidWorksError("Save the current document first; an unsaved document has no file to back up.")
+        result = backups.create_backup(path, label=label)
+        self._backups[path] = result
+        return result
+
+    def list_backups(self, path: str | None = None) -> dict:
+        if path is None and self._model is not None:
+            path = self._model.GetPathName() or None
+        return backups.list_backups(path)
+
+    def restore_backup(self, backup_path: str, confirm: bool = False) -> dict:
+        if not confirm:
+            raise SolidWorksError("Restoring a backup overwrites its source file. Call with confirm=true.")
+        metadata = backups.read_backup(backup_path)
+        source = os.path.abspath(metadata["source"])
+        if self._model is not None and os.path.abspath(self._model.GetPathName() or "").lower() == source.lower():
+            if self._model.GetSaveFlag():
+                raise SolidWorksError("The current document has unsaved changes; save or close it before restoring its file.")
+            self.close_part()
+        result = backups.restore_backup(backup_path, confirm=True)
+        extension = os.path.splitext(source)[1].lower()
+        doc_type = {".sldprt": SW_DOC_PART, ".sldasm": SW_DOC_ASSEMBLY, ".slddrw": SW_DOC_DRAWING}.get(extension)
+        if doc_type is not None:
+            opened = self._ensure().OpenDoc6(source, doc_type, SW_OPEN_DOC_SILENT, "", 0, 0)
+            model = opened[0] if isinstance(opened, tuple) else opened
+            if model is None:
+                raise SolidWorksError(f"Backup was restored to {source}, but SolidWorks could not reopen it.")
+            self._model = binding.wrap(model, self._mod.IModelDoc2)
+        return result
 
     def _bring_back_previous_active(self) -> None:
         """Make the document a call took the front from the active one again,
@@ -4855,15 +5027,18 @@ class SolidWorksSession:
         """The part's features after the origin, in tree order: what was modelled.
 
         Every part starts with SolidWorks' folders, the three default planes and
-        the origin; whatever follows the origin was built by someone.
+        the origin; whatever follows the origin was built by someone. Folders
+        are not modelling features, and 2024 can place an imported configuration
+        table folder after the origin.
         """
         self._require_part()
         history, after_origin = [], False
         for feat in self._iter_features():
-            if after_origin:
-                history.append(feat)
-            elif feat.GetTypeName2() == "OriginProfileFeature":
+            type_name = feat.GetTypeName2()
+            if type_name == "OriginProfileFeature":
                 after_origin = True
+            elif after_origin and not type_name.endswith("Folder") and type_name != "DetailCabinet":
+                history.append(feat)
         return history
 
     def _history_feature(self, name: str):
@@ -6123,53 +6298,93 @@ class SolidWorksSession:
                 return name
         raise SolidWorksError(f"The part has no standard isometric view among {', '.join(names)}.")
 
-    def make_drawing(self, path: str) -> dict:
-        """A 2D drawing of the current part, saved as PDF or as an editable .slddrw.
+    def list_drawing_templates(self) -> dict:
+        """List real drawing templates on disk, including the user's GB set."""
+        items = []
+        for root in self._template_roots():
+            try:
+                names = sorted(os.listdir(root))
+            except OSError:
+                continue
+            for name in names:
+                if not name.lower().endswith(".drwdot") or not os.path.isfile(os.path.join(root, name)):
+                    continue
+                lower = name.lower()
+                paper = next((size for size in ("a0", "a1", "a2", "a3", "a4") if lower.startswith(f"gb_{size}")), None)
+                items.append({"name": name, "path": os.path.join(root, name),
+                              "paper_size": paper.upper() if paper else None,
+                              "gb": lower.startswith("gb_")})
+        return {"ok": True, "count": len(items), "templates": items}
 
-        Front, top and right views in European (first angle) projection plus an
-        isometric view, on an A4 sheet at the scale SolidWorks picks, with the
-        model's own dimensions, each shown once. The drawing refers to the part's
-        file, so the part must have been saved; unsaved changes show in a PDF
-        but not when a saved drawing is opened later.
+    def make_drawing(self, path: str, template: str | None = None, paper_size: str = "A4",
+                     first_angle: bool = True, scale: float | None = None) -> dict:
+        """Make a 2D drawing of the current part, saved as PDF or editable .slddrw.
+
+        Front, top and right views plus an isometric view, with the model's own
+        dimensions, each shown once. By default the user's valid default drawing
+        template is used; if that path is invalid, a real GB template for the
+        requested paper size is selected from this installation. The part must
+        have been saved because the drawing refers to its file.
         """
         fmt = os.path.splitext(path)[1].lstrip(".").lower()
         if fmt not in DRAWING_FORMATS:
             raise SolidWorksError(f"A drawing is saved as {' or '.join(sorted(DRAWING_FORMATS))} (got '{fmt}').")
+        size = str(paper_size).upper()
+        if size not in DWG_PAPER_SIZES:
+            raise SolidWorksError(f"Unknown paper size '{paper_size}'. Use one of {', '.join(DWG_PAPER_SIZES)}.")
+        if scale is not None and not 0 < scale <= 100:
+            raise SolidWorksError("scale must be a positive ratio, for example 1, 0.5 or 0.25.")
         self._require_part()
         part_path = self._model.GetPathName()
         if not part_path:
             raise SolidWorksError("Save the part first (save_part): the drawing refers to its file.")
-        template = self._sw.GetUserPreferenceStringValue(SW_PREF_DEFAULT_TEMPLATE_DRAWING)
-        drawing = binding.wrap(self._sw.NewDocument(template, SW_DWG_PAPER_A4, 0.0, 0.0), self._mod.IModelDoc2)
+        if template:
+            template_path = os.path.abspath(template)
+            if not os.path.isfile(template_path):
+                raise SolidWorksError(f"Drawing template not found: {template_path}")
+        else:
+            template_path = self._sw.GetUserPreferenceStringValue(SW_PREF_DEFAULT_TEMPLATE_DRAWING)
+            if not template_path or not os.path.isfile(template_path):
+                template_path = self._find_template("drawing", size)
+            if not template_path:
+                raise SolidWorksError("No valid drawing template found. Set one in SolidWorks or pass template=<path>.")
+        drawing = binding.wrap(self._sw.NewDocument(template_path, DWG_PAPER_SIZES[size], 0.0, 0.0), self._mod.IModelDoc2)
         if drawing is None:
-            raise SolidWorksError(f"SolidWorks could not start a drawing from the template '{template}'.")
+            raise SolidWorksError(f"SolidWorks could not start a drawing from the template '{template_path}'.")
         try:
             sheets = binding.wrap(drawing, self._mod.IDrawingDoc)
-            if not sheets.Create1stAngleViews2(part_path):
+            create_views = sheets.Create1stAngleViews2 if first_angle else sheets.Create3rdAngleViews2
+            if not create_views(part_path):
                 raise SolidWorksError("SolidWorks could not place the front, top and right views.")
             iso = binding.wrap(sheets.CreateDrawViewFromModelView3(part_path, self._isometric_view_name(),
                                                                    0.24, 0.16, 0.0), self._mod.IView)
             if iso is None:
                 raise SolidWorksError("SolidWorks could not place the isometric view.")
             iso.UseSheetScale = True
-            # DuplicateDims True leaves out repeats: each dimension in one view
             dimensions = sheets.InsertModelAnnotations3(SW_IMPORT_ENTIRE_MODEL, SW_INSERT_DIMENSIONS,
                                                         True, True, False, False) or ()
             views = []
-            view = binding.wrap(sheets.GetFirstView(), self._mod.IView)  # the sheet itself comes first
+            view = binding.wrap(sheets.GetFirstView(), self._mod.IView)
             view = binding.wrap(view.GetNextView(), self._mod.IView)
             while view is not None:
                 views.append(view.GetName2())
                 view = binding.wrap(view.GetNextView(), self._mod.IView)
-            scale = binding.wrap(sheets.GetCurrentSheet(), self._mod.ISheet).GetProperties2()[2:4]
+            sheet = binding.wrap(sheets.GetCurrentSheet(), self._mod.ISheet)
+            properties = list(sheet.GetProperties2())
+            if scale is not None:
+                ratio = Fraction(scale).limit_denominator(1000)
+                properties[2], properties[3] = ratio.numerator, ratio.denominator
+                properties[4] = bool(first_angle)
+                sheet.SetProperties2(*properties)
+            actual_scale = sheet.GetProperties2()[2:4]
             abs_path = os.path.abspath(path)
             self._write_via_saveas3(abs_path, drawing)
         finally:
-            # saved, the drawing is named after the part ('holed_box - Sheet1'),
-            # so the title it started with no longer closes it (verified)
             self._sw.CloseDoc(drawing.GetTitle())
         return {"ok": True, "path": abs_path, "bytes": os.path.getsize(abs_path), "views": views,
-                "dimensions": len(dimensions), "scale": f"{scale[0]:g}:{scale[1]:g}"}
+                "dimensions": len(dimensions), "scale": f"{actual_scale[0]:g}:{actual_scale[1]:g}",
+                "template": template_path, "paper_size": size,
+                "projection": "first-angle" if first_angle else "third-angle"}
 
     # --- assemblies -----------------------------------------------------------
     #
@@ -6585,15 +6800,29 @@ class SolidWorksSession:
         """What is wrong with a mate: the error SolidWorks flags, or a face or
         edge it lost without one (a mate entity left without its reference)."""
         code, warning = mate.GetErrorCode2()
-        if code:
-            return self._error_entry(code, warning)
-        details = binding.wrap(mate.GetSpecificFeature2(), self._mod.IMate2)
+        try:
+            details = binding.wrap(mate.GetSpecificFeature2(), self._mod.IMate2)
+        except pythoncom.com_error:
+            details = None
         if details is None or mate.IsSuppressed():  # suppressed, it holds nothing on purpose
-            return None
-        entities = [binding.wrap(details.MateEntity(i), self._mod.IMateEntity2) for i in range(details.GetMateEntityCount())]
-        if any(entity is None or entity.Reference is None for entity in entities):
-            return {"code": None, "warning": False, "cause": "broken: a face or edge it used is gone"}
-        return None
+            return self._error_entry(code, warning) if code else None
+        inspection_error = None
+        try:
+            entities = [binding.wrap(details.MateEntity(i), self._mod.IMateEntity2)
+                        for i in range(details.GetMateEntityCount())]
+            missing_reference = any(entity is None or entity.Reference is None for entity in entities)
+        except pythoncom.com_error as exc:
+            missing_reference = True
+            inspection_error = str(exc)
+        if missing_reference:
+            trouble = {"code": 48, "warning": False, "cause": FEATURE_ERRORS[48]}
+            if code:
+                trouble["solidworks_code"] = code
+                trouble["solidworks_cause"] = FEATURE_ERRORS.get(code, f"SolidWorks error {code}")
+            if inspection_error is not None:
+                trouble["inspection_error"] = inspection_error
+            return trouble
+        return self._error_entry(code, warning) if code else None
 
     def _refuse_broken_mates(self) -> None:
         """Stepping a joint while a mate is broken lets the parts it should hold

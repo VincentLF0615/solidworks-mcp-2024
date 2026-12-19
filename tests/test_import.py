@@ -8,12 +8,85 @@ import math
 
 import pytest
 
-from solidworks_mcp.constants import SW_TOGGLE_3D_INTERCONNECT
+from solidworks_mcp.constants import (
+    SW_DOC_PART,
+    SW_PREF_DEFAULT_TEMPLATE_ASSEMBLY,
+    SW_PREF_DEFAULT_TEMPLATE_PART,
+    SW_TOGGLE_3D_INTERCONNECT,
+)
 from solidworks_mcp.errors import SolidWorksError
 from solidworks_mcp.session import SolidWorksSession
 
 BLOCK_WITH_HOLE = 8000 - math.pi * 3 ** 2 * 10  # 40 x 20 x 10 with a Ø6 through hole
 SIDE_HOLE = math.pi * 2 ** 2 * 5                 # Ø4 x 5 blind
+
+
+class _ImportedPart:
+    def GetType(self):
+        return SW_DOC_PART
+
+
+class _ImportSolidWorks:
+    def __init__(self):
+        self.toggles = {SW_TOGGLE_3D_INTERCONNECT: True}
+        self.strings = {
+            SW_PREF_DEFAULT_TEMPLATE_PART: "missing.prtdot",
+            SW_PREF_DEFAULT_TEMPLATE_ASSEMBLY: "missing.asmdot",
+        }
+        self.writes = []
+        self.string_writes = []
+
+    def GetUserPreferenceToggle(self, toggle):
+        return self.toggles[toggle]
+
+    def SetUserPreferenceToggle(self, toggle, value):
+        self.writes.append((toggle, value))
+        self.toggles[toggle] = value
+
+    def GetUserPreferenceStringValue(self, preference):
+        return self.strings[preference]
+
+    def SetUserPreferenceStringValue(self, preference, value):
+        self.string_writes.append((preference, value))
+        self.strings[preference] = value
+
+    def GetDocuments(self):
+        return []
+
+
+class _ImportModule:
+    IModelDoc2 = staticmethod(lambda obj: obj)
+
+
+def test_import_temporarily_replaces_invalid_default_templates(monkeypatch, tmp_path):
+    """LoadFile4 returns generic error 1 on 2024 when the default part
+    template path does not exist. The import must use a real template and put
+    the user's original setting back afterwards."""
+    sw = _ImportSolidWorks()
+    session = SolidWorksSession()
+    session._sw = sw
+    session._mod = _ImportModule
+    imported = _ImportedPart()
+    part_template = tmp_path / "gb_part.prtdot"
+    assembly_template = tmp_path / "gb_assembly.asmdot"
+    part_template.write_text("template")
+    assembly_template.write_text("template")
+    templates = {"part": str(part_template), "assembly": str(assembly_template)}
+    monkeypatch.setattr(session, "_find_template", lambda kind: templates[kind])
+    seen = {}
+
+    def load(active_sw, path):
+        seen["part"] = active_sw.GetUserPreferenceStringValue(SW_PREF_DEFAULT_TEMPLATE_PART)
+        seen["assembly"] = active_sw.GetUserPreferenceStringValue(SW_PREF_DEFAULT_TEMPLATE_ASSEMBLY)
+        return imported, 0
+
+    monkeypatch.setattr(session, "_load_file", load)
+
+    assert session._import_document(sw, "block.step", SW_DOC_PART) is imported
+    assert seen == templates
+    assert sw.strings[SW_PREF_DEFAULT_TEMPLATE_PART] == "missing.prtdot"
+    assert sw.strings[SW_PREF_DEFAULT_TEMPLATE_ASSEMBLY] == "missing.asmdot"
+    assert sw.toggles[SW_TOGGLE_3D_INTERCONNECT] is True
 
 
 def vol(result):

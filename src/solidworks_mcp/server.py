@@ -14,6 +14,7 @@ from importlib import resources
 from mcp.server.fastmcp import FastMCP
 
 from .errors import SolidWorksError
+from .planning import PlanError, execute_plan as run_plan
 from .selftest import main as run_selftest
 
 # Shown to the model by every MCP client at connect time, so keep it short; the
@@ -1076,15 +1077,24 @@ async def screenshot(path: str, view: str = "iso", zoom_mm: list | None = None,
 
 
 @mcp.tool()
-async def make_drawing(path: str) -> dict:
+async def make_drawing(path: str, template: str | None = None, paper_size: str = "A4",
+                       first_angle: bool = True, scale: float | None = None) -> dict:
     """Make a 2D drawing of the current part: a PDF, or an editable .slddrw.
 
-    Front, top and right views in European (first angle) projection plus an
-    isometric view, on an A4 sheet at the scale SolidWorks picks, with the
-    model's own dimensions, each shown once: a dimensioned sketch to print or
-    send. Save the part first (save_part): the drawing refers to its file.
+    Front, top and right views plus an isometric view, with the model's own
+    dimensions, each shown once. template=<.drwdot> selects a specific sheet;
+    otherwise a valid default is used, falling back to this installation's GB
+    templates. paper_size accepts A0-A4; first_angle follows Chinese/European
+    practice; scale is an optional ratio such as 1, 0.5 or 0.25. Save the part
+    first (save_part): the drawing refers to its file.
     """
-    return await _call(_session.make_drawing, path)
+    return await _call(_session.make_drawing, path, template, paper_size, first_angle, scale)
+
+
+@mcp.tool()
+async def list_drawing_templates() -> dict:
+    """List real drawing templates on disk, including GB A0-A4 templates."""
+    return await _call(_session.list_drawing_templates)
 
 
 @mcp.tool()
@@ -1293,6 +1303,80 @@ async def swept_region(component: str, dimension: str, values: list, heights_mm:
 async def get_assembly_bounding_box() -> dict:
     """Get the bounding box of the whole assembly (min/max/size in mm)."""
     return await _call(_session.get_assembly_bounding_box)
+
+
+@mcp.tool()
+async def memory_status() -> dict:
+    """Report physical/commit memory and the guard thresholds."""
+    return await _call(_session.memory_status)
+
+
+@mcp.tool()
+async def close_idle_documents(confirm: bool = False) -> dict:
+    """Close saved documents other than the active/current one; dirty documents are kept."""
+    return await _call(_session.close_idle_documents, confirm)
+
+
+@mcp.tool()
+async def backup_current_document(label: str | None = None) -> dict:
+    """Make a timestamped backup of the current saved native document."""
+    return await _call(_session.backup_current_document, label)
+
+
+@mcp.tool()
+async def list_backups(path: str | None = None) -> dict:
+    """List backups for a source file, or for the current document when path is omitted."""
+    return await _call(_session.list_backups, path)
+
+
+@mcp.tool()
+async def restore_backup(backup_path: str, confirm: bool = False) -> dict:
+    """Restore a backup over its original file; requires confirm=true."""
+    return await _call(_session.restore_backup, backup_path, confirm)
+
+
+# A plan may call only ordinary, typed tools. It cannot name itself, restore a
+# backup, or close idle documents: those require a deliberate standalone call.
+_PLAN_TOOL_NAMES = (
+    "get_status", "list_documents", "activate_document", "new_part", "open_part",
+    "save_part", "close_part", "add_box", "add_disc", "add_cylinder", "add_cone",
+    "add_extruded_profile", "add_extruded_spline", "add_revolved_profile",
+    "add_swept_pipe", "add_swept_profile", "add_lofted_solid", "loft_sketches",
+    "add_rib", "add_hole", "add_counterbore_hole", "add_thread", "add_hole_wizard",
+    "add_hole_on_face", "add_boss_on_face", "add_extruded_profile_on_face",
+    "add_text_on_face", "cut_profile", "cut_profile_on_face", "cut_offset_pocket",
+    "cut_profile_through_plane", "add_extruded_profile_on_plane", "add_extruded_slot",
+    "cut_slot", "add_fillet", "add_full_round", "add_chamfer", "add_shell",
+    "add_linear_pattern", "add_circular_pattern", "add_plane", "add_sketch",
+    "add_mirror", "set_dimension", "set_equation", "set_equations", "list_equations",
+    "delete_equation", "list_dimensions", "read_sketch", "extrude_sketch",
+    "cut_sketch", "list_features", "delete_feature", "suppress_feature",
+    "reorder_feature", "set_appearance", "set_material", "rebuild",
+    "get_mass_properties", "get_bounding_box", "list_faces", "list_edges",
+    "list_bodies", "combine_bodies", "split_body", "check_printability", "export",
+    "screenshot", "make_drawing", "new_assembly", "open_assembly", "save_assembly",
+    "replace_component", "insert_component", "list_components", "delete_mate",
+    "suppress_mate", "delete_component", "set_component_transform", "add_mate",
+    "check_interference", "measure_distance", "check_motion", "swept_region",
+    "get_assembly_bounding_box",
+)
+
+
+@mcp.tool()
+async def execute_plan(plan: list[dict], stop_on_error: bool = True, dry_run: bool = False) -> dict:
+    """Run a validated list of ordinary tool calls in sequence.
+
+    plan is JSON data: [{"tool":"new_part","args":{}}, {"tool":"add_box",
+    "args":{"width_mm":40,"height_mm":20,"depth_mm":10}}, ...]. Unknown tools
+    or arguments are rejected before any call. dry_run=true validates only.
+    There is no arbitrary-code step. Each call keeps the normal backup,
+    rollback, memory and geometry-verification guards.
+    """
+    registry = {name: globals()[name] for name in _PLAN_TOOL_NAMES}
+    try:
+        return await run_plan(plan, registry, stop_on_error=stop_on_error, dry_run=dry_run)
+    except PlanError as exc:
+        return {"ok": False, "error": str(exc)}
 
 
 def main() -> None:

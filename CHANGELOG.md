@@ -3,6 +3,32 @@
 All notable changes to this project are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## [0.22.0+sw2024.1] — 2026-12-19
+
+SOLIDWORKS 2024 SP5 fork of [`hjbaard/SolidWorks-MCP`](https://github.com/hjbaard/SolidWorks-MCP)
+`v0.22.0`, published on GitHub only
+(<https://github.com/VincentLF0615/solidworks-mcp-2024>): not on PyPI or in the MCP Registry.
+
+### Fixed
+- STEP/neutral imports no longer fail with generic `error 1` when the configured
+  default part or assembly template points to a missing file. The server uses a
+  real template for the import and restores the user's setting afterwards.
+- Restoring a backup requires confirmation before any open document is closed.
+- Mate diagnostics recognize a missing face/edge reference even when SOLIDWORKS
+  2024 reports native error 51, and retain that native code for diagnosis.
+- Imported parts no longer count SOLIDWORKS configuration-table folders as
+  modelling features.
+- The memory guard no longer blocks read-only printability and interference
+  checks; it remains on operations that load or rebuild substantial geometry.
+
+### Added
+- Commit-memory status and a guard for heavy operations.
+- Timestamped backups, backup listing and confirmed restore.
+- Confirmed cleanup of saved, visible, non-current idle documents.
+- GB drawing-template discovery and A0–A4 first/third-angle drawing options.
+- Whitelist-only `execute_plan` with dry-run and stop-on-error support.
+- An isolated batched integration-test runner for SOLIDWORKS 2024.
+
 ## [0.22.0] — 2026-12-06
 
 Tested on SOLIDWORKS 2027 SP0: the full test suite passes there.

@@ -255,6 +255,7 @@ VIEWS = {"front": 1, "back": 2, "left": 3, "right": 4, "top": 5, "bottom": 6, "i
 # dimensions (IDrawingDoc.InsertModelAnnotations3: swImportModelItemsSource_e,
 # swInsertAnnotation_e dimensions + those marked for drawings).
 SW_DWG_PAPER_A4 = 6
+DWG_PAPER_SIZES = {"A0": 11, "A1": 10, "A2": 9, "A3": 8, "A4": 6, "A4V": 7}
 SW_IMPORT_ENTIRE_MODEL = 0
 SW_INSERT_DIMENSIONS = 8 | 32768
 DRAWING_FORMATS = {"pdf", "slddrw"}

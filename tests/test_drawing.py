@@ -46,3 +46,15 @@ def test_a_drawing_needs_the_part_saved(part, tmp_path):
     part.add_box(40, 20, 10)
     with pytest.raises(SolidWorksError, match="Save the part first"):
         part.make_drawing(str(tmp_path / "unsaved.pdf"))
+
+
+def test_gb_template_and_paper_size_are_reported(part, tmp_path):
+    holed_box(part, tmp_path)
+    templates = part.list_drawing_templates()["templates"]
+    gb_a4 = next(item for item in templates if item["name"].lower() == "gb_a4.drwdot")
+    drawing = part.make_drawing(str(tmp_path / "gb.pdf"), template=gb_a4["path"],
+                                paper_size="A4", first_angle=True, scale=0.5)
+    assert drawing["template"] == gb_a4["path"]
+    assert drawing["paper_size"] == "A4"
+    assert drawing["projection"] == "first-angle"
+    assert drawing["scale"] == "1:2"

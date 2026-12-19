@@ -377,6 +377,8 @@ a proven battery socket:
 - Close documents you no longer need; saving over a file that is still open in
   SolidWorks fails. With no current document, `close_part` closes SolidWorks'
   active one if it is saved; `get_status` shows which one that is.
-- Tools failing in ways this guide does not explain? Ask the user to run
-  `uvx solidworks-mcp --selftest` with SolidWorks open: it shows which tool
-  areas work on their installation and ends with where to report it.
+- Tools failing in ways this guide does not explain? Ask the user to run the
+  server with `--selftest` (`solidworks-mcp --selftest`, or `python -m
+  solidworks_mcp.server --selftest` from a checkout) with SolidWorks open: it
+  shows which tool areas work on their installation and ends with where to
+  report it.

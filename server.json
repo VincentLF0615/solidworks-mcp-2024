@@ -1,18 +1,18 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
-  "name": "io.github.hjbaard/solidworks-mcp",
+  "name": "io.github.vincentlf0615/solidworks-mcp-2024",
   "title": "SolidWorks",
-  "description": "Model, measure and verify parametric parts and assemblies in a running SolidWorks (Windows).",
+  "description": "Model, measure and verify parametric parts and assemblies in a running SolidWorks (Windows). SOLIDWORKS 2024 SP5 fork of hjbaard/SolidWorks-MCP.",
   "repository": {
-    "url": "https://github.com/hjbaard/SolidWorks-MCP",
+    "url": "https://github.com/VincentLF0615/solidworks-mcp-2024",
     "source": "github"
   },
-  "version": "0.22.0",
+  "version": "0.22.0+sw2024.1",
   "packages": [
     {
       "registryType": "pypi",
       "identifier": "solidworks-mcp",
-      "version": "0.22.0",
+      "version": "0.22.0+sw2024.1",
       "runtimeHint": "uvx",
       "transport": {
         "type": "stdio"

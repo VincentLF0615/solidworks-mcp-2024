@@ -1,7 +1,22 @@
-# SolidWorks MCP
+# SolidWorks MCP — SOLIDWORKS 2024 fork
 
-[![PyPI](https://img.shields.io/pypi/v/solidworks-mcp)](https://pypi.org/project/solidworks-mcp/)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](https://github.com/hjbaard/SolidWorks-MCP/blob/main/LICENSE)
+> **This is a fork**, not the original project. It is based on
+> [`hjbaard/SolidWorks-MCP`](https://github.com/hjbaard/SolidWorks-MCP) at
+> `v0.22.0` (MIT licence, © Henk Jan Baard) and is maintained separately for
+> **SOLIDWORKS 2024 SP5**. It is not published on PyPI or in the MCP Registry:
+> install it from this repository. Problems with the additions listed below
+> belong in this repository's issues; anything else is better reported upstream.
+>
+> **Added here:** recovery when the default templates are missing (STEP import
+> on 2024), a commit-memory guard, automatic backups with confirmed restore,
+> GB drawing templates (A0–A4, first/third angle, scale), a whitelist-only
+> `execute_plan`, and a batched SolidWorks integration-test runner. Details in
+> [CHANGELOG.md](CHANGELOG.md), [ACCEPTANCE.md](ACCEPTANCE.md) and
+> [`Docs/COMPATIBILITY-2024-SP5.md`](Docs/COMPATIBILITY-2024-SP5.md).
+
+[![CI](https://github.com/VincentLF0615/solidworks-mcp-2024/actions/workflows/ci.yml/badge.svg)](https://github.com/VincentLF0615/solidworks-mcp-2024/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![Upstream: hjbaard/SolidWorks-MCP](https://img.shields.io/badge/upstream-hjbaard%2FSolidWorks--MCP-blue)](https://github.com/hjbaard/SolidWorks-MCP)
 
 Let an AI agent (Claude, or any other MCP client) model real parametric parts and
 assemblies in **your own SolidWorks** — and **check its own work**. Every
@@ -9,16 +24,16 @@ modelling call returns the measured volume, mass and bounding box, so the agent
 can compare the result with the spec and correct itself instead of guessing that
 it "looks about right".
 
-<!-- mcp-name: io.github.hjbaard/solidworks-mcp -->
+<!-- mcp-name: io.github.vincentlf0615/solidworks-mcp-2024 -->
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/hjbaard/SolidWorks-MCP/main/Docs/images/bracket.png" width="32%" alt="3D-print mounting bracket with counterbored holes, bolt circle and cable slot">
-  <img src="https://raw.githubusercontent.com/hjbaard/SolidWorks-MCP/main/Docs/images/thread.png" width="32%" alt="M10 bolt with a real, printable ISO metric thread">
-  <img src="https://raw.githubusercontent.com/hjbaard/SolidWorks-MCP/main/Docs/images/vase.png" width="32%" alt="Revolved and shelled vase">
+  <img src="Docs/images/bracket.png" width="32%" alt="3D-print mounting bracket with counterbored holes, bolt circle and cable slot">
+  <img src="Docs/images/thread.png" width="32%" alt="M10 bolt with a real, printable ISO metric thread">
+  <img src="Docs/images/vase.png" width="32%" alt="Revolved and shelled vase">
 </p>
 <p align="center">
-  <img src="https://raw.githubusercontent.com/hjbaard/SolidWorks-MCP/main/Docs/images/pipe.png" width="32%" alt="Swept pipe with rounded bends">
-  <img src="https://raw.githubusercontent.com/hjbaard/SolidWorks-MCP/main/Docs/images/loft.png" width="32%" alt="Lofted and shelled horn">
+  <img src="Docs/images/pipe.png" width="32%" alt="Swept pipe with rounded bends">
+  <img src="Docs/images/loft.png" width="32%" alt="Lofted and shelled horn">
 </p>
 <p align="center"><sub>Built by the tools themselves: a mounting bracket (every step checked against a hand calculation), an M10 bolt with a real thread, a revolved + shelled vase, a swept pipe, a lofted + shelled horn.</sub></p>
 
@@ -35,12 +50,12 @@ it "looks about right".
   holes, counterbores, slots and pockets on any face; rounded polygon corners; ISO holes from the Hole Wizard; real ISO metric threads;
   fillets, chamfers, shells, patterns, mirrors, ribs, equations and materials. Assemblies
   with mates and interference checks. STEP/STL/3MF export and screenshots.
-  Engraved and embossed text. Work on existing parts: list, delete, suppress and reorder features; read, extrude and cut a person's sketches; import STEP. Colours per part or component. Joints with concentric and angle mates, checked over their range. Printability checks and dimensioned drawings. Planes at any offset or angle. Several bodies per part, combined and split. Variable fillets and full rounds. Free sketches with tangent arcs and splines. 88 tools in total.
+  Engraved and embossed text. Work on existing parts: list, delete, suppress and reorder features; read, extrude and cut a person's sketches; import STEP. Colours per part or component. Joints with concentric and angle mates, checked over their range. Printability checks and dimensioned drawings. Planes at any offset or angle. Several bodies per part, combined and split. Variable fillets and full rounds. Free sketches with tangent arcs and splines. 95 tools in total.
 - **It fails loud.** A call that cannot do what was asked returns
   `{ok: false, error}` with the cause, never silently wrong geometry.
 - **A fixed, typed tool surface.** There is no "run arbitrary code" tool; the
   agent can only do what the tools allow.
-- **Tested against real SolidWorks.** 776 tests; each feature's integration test
+- **Tested against real SolidWorks.** 803 tests; each feature's integration test
   compares the result with a hand calculation.
 - **Local.** It talks to your running SolidWorks over COM; the server itself
   makes no network calls.
@@ -52,10 +67,13 @@ it "looks about right".
    instance — it does not launch one).
 3. Register the server with your MCP client.
 
+   This fork is installed straight from GitHub, so `uvx` is told where it
+   comes from.
+
    **Claude Code:**
 
    ```bash
-   claude mcp add solidworks -- uvx solidworks-mcp
+   claude mcp add solidworks -- uvx --from "git+https://github.com/VincentLF0615/solidworks-mcp-2024" solidworks-mcp
    ```
 
    **Claude Desktop** (`claude_desktop_config.json`) or any other client:
@@ -65,15 +83,15 @@ it "looks about right".
      "mcpServers": {
        "solidworks": {
          "command": "uvx",
-         "args": ["solidworks-mcp"]
+         "args": ["--from", "git+https://github.com/VincentLF0615/solidworks-mcp-2024", "solidworks-mcp"]
        }
      }
    }
    ```
 
-   It is also listed in the official
-   [MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.hjbaard/solidworks-mcp)
-   as `io.github.hjbaard/solidworks-mcp`.
+   The same configuration is in [`client-config.json`](client-config.json). This
+   fork is not listed in the MCP Registry; the upstream server is, as
+   `io.github.hjbaard/solidworks-mcp`.
 
 4. Ask for a part, for example:
 
@@ -87,7 +105,7 @@ The server hands every MCP client short modelling guidelines when it connects
 (conventions, verify each step, known pitfalls). The full guide is the resource
 `solidworks://guide`: recipes for holes, ribs, threads and assemblies, 3D-print
 advice, and how to reverse-engineer a part from a mesh (STL/3MF). The same text
-is in [`src/solidworks_mcp/guide.md`](https://github.com/hjbaard/SolidWorks-MCP/blob/main/src/solidworks_mcp/guide.md).
+is in [`src/solidworks_mcp/guide.md`](src/solidworks_mcp/guide.md).
 
 ## Requirements and compatibility
 
@@ -99,30 +117,33 @@ is in [`src/solidworks_mcp/guide.md`](https://github.com/hjbaard/SolidWorks-MCP/
   is not used for parts made through the API: make a Y-up part, save it as a
   `.prtdot`, and set that file as the part template under Tools > Options >
   System Options > Default Templates.
-- **SOLIDWORKS 2020 or newer.** Users confirmed all selftest checks on
+- **SOLIDWORKS 2020 or newer.** Upstream users confirmed all selftest checks on
   SOLIDWORKS 2020 (SP5), 2025, 2026 and 2027, in English, German, French,
-  Italian, Russian and Chinese; 2024 SP5 passed all but the material check,
-  since fixed. The full test suite runs on SOLIDWORKS 2027 SP0 (3DEXPERIENCE
-  R2027x), and ran on 2026 up to 0.21.0.
+  Italian, Russian and Chinese. This fork is validated on **SOLIDWORKS 2024 SP5**
+  (Chinese UI): the full integration suite, 369 tests, each compared with a
+  hand calculation — see
+  [`Docs/COMPATIBILITY-2024-SP5.md`](Docs/COMPATIBILITY-2024-SP5.md).
+  Upstream's full test suite runs on SOLIDWORKS 2027 SP0 (3DEXPERIENCE R2027x).
   To check your installation, run this with SolidWorks open:
 
   ```bash
-  uvx solidworks-mcp --selftest
+  uvx --from "git+https://github.com/VincentLF0615/solidworks-mcp-2024" solidworks-mcp --selftest
   ```
 
   It builds a few small parts, compares each with a hand calculation and
   closes them unsaved. Please paste its output in a
-  [compatibility report](https://github.com/hjbaard/SolidWorks-MCP/issues/new?template=compatibility.yml),
+  [compatibility report](https://github.com/VincentLF0615/solidworks-mcp-2024/issues/new?template=compatibility.yml),
   whether it worked or not.
 
 **Status: early (0.x).** It works end-to-end, but tool names and conventions
-may still change. See [CHANGELOG.md](https://github.com/hjbaard/SolidWorks-MCP/blob/main/CHANGELOG.md).
+may still change. See [CHANGELOG.md](CHANGELOG.md).
 
 ## Troubleshooting
 
-- **Start with the selftest**: `uvx solidworks-mcp --selftest` shows your
+- **Start with the selftest**: the `--selftest` command under
+  [Requirements and compatibility](#requirements-and-compatibility) shows your
   SolidWorks release, language and templates, and which tool areas work. Add
-  its output to a [bug report](https://github.com/hjbaard/SolidWorks-MCP/issues/new?template=bug_report.yml).
+  its output to a [bug report](https://github.com/VincentLF0615/solidworks-mcp-2024/issues/new?template=bug_report.yml).
 - **Drawings get slower and come out without dimensions, or SolidWorks
   freezes, after many tool calls** — switch off *Enhanced graphics
   performance* (Tools > Options > System Options > Performance) and restart
@@ -149,7 +170,7 @@ may still change. See [CHANGELOG.md](https://github.com/hjbaard/SolidWorks-MCP/b
   builds the verified enum values or method signatures may differ — re-run
   `scripts/introspect_api.py` to inspect your installed typelib.
 - **`uvx` fails to download behind a company network** that inspects TLS
-  (certificate errors) — start it with `uvx --system-certs solidworks-mcp`, so
+  (certificate errors) — start it with `uvx --system-certs --from "git+https://github.com/VincentLF0615/solidworks-mcp-2024" solidworks-mcp`, so
   it uses the certificates Windows trusts.
 
 ## Development
@@ -345,10 +366,10 @@ Proven end-to-end against **SOLIDWORKS 2026 (3DEXPERIENCE R2026x)**:
 | M2 | change a named dimension → rebuild → volume changes predictably | ✅ |
 | M3 | full agent loop via the MCP server: build → measure → correct → export STEP/STL + screenshot | ✅ |
 | M4 | revolve, sweep, loft, profiles, holes/pockets/counterbores, slots, fillet/chamfer, shell, patterns, equations, materials, save/open | 🚧 ongoing |
-| M5 | end-to-end 3D-print part: build a functional mounting bracket through the full loop → verify every dimension → export a fine STL ([scripts/m5_demo_bracket.py](https://github.com/hjbaard/SolidWorks-MCP/blob/main/scripts/m5_demo_bracket.py)) | ✅ |
-| M6 | assemblies: insert and position components, mate them, check interference — every placement and mate measured back ([tests/test_assembly.py](https://github.com/hjbaard/SolidWorks-MCP/blob/main/tests/test_assembly.py)) | ✅ |
+| M5 | end-to-end 3D-print part: build a functional mounting bracket through the full loop → verify every dimension → export a fine STL ([scripts/m5_demo_bracket.py](scripts/m5_demo_bracket.py)) | ✅ |
+| M6 | assemblies: insert and position components, mate them, check interference — every placement and mate measured back ([tests/test_assembly.py](tests/test_assembly.py)) | ✅ |
 
-See [Docs/PROGRESS.md](https://github.com/hjbaard/SolidWorks-MCP/blob/main/Docs/PROGRESS.md) for the detailed log and roadmap.
+See [Docs/PROGRESS.md](Docs/PROGRESS.md) for the detailed log and roadmap.
 Feedback and contributions are welcome.
 
 ## Known limitations

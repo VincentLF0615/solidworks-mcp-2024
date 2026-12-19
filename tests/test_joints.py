@@ -136,10 +136,11 @@ def test_check_motion_steps_the_knee_and_finds_the_clash(linkage):
 def test_a_refused_mate_leaves_the_assembly_as_it_was(linkage):
     """SolidWorks adds an over-defining mate all the same, in error, and flags
     the mate it fights; left in place it would fight every next attempt."""
-    knee(linkage, 90)
+    angle_mate = knee(linkage, 90)
     before = linkage.list_components()
-    with pytest.raises(SolidWorksError, match="contradicts Angle1"):
+    with pytest.raises(SolidWorksError, match="contradicts") as raised:
         linkage.add_mate("link_shin", "-y", "link_thigh", "-y", "parallel")  # against the 90 degrees
+    assert angle_mate["mate"] in str(raised.value), "the error should name the mate it contradicts"
     after = linkage.list_components()
     assert after["mates"] == before["mates"], f"the refused mate stayed: {after['mates']}"
     assert not any("error" in mate for mate in after["mates"])
